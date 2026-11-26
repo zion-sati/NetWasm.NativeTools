@@ -215,6 +215,7 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
                 str(source / "packages/jco/obj/js-component-bindgen-component.js"),
                 str(source / smoke_config["fixture"]),
                 str(smoke_root / "generated.js"),
+                str(source / smoke_config["debugLogFixture"]),
             ],
             cwd=source,
             env=environment,

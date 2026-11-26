@@ -221,9 +221,9 @@ index 44f3a5e..cd8f9cb 100644
                  let fn_name = args.require_intrinsic(Intrinsic::DebugLog);
                  output.push_str(&format!(
                      "
-+                    // Read once: in Node.js each process.env read queries the environment, and the
-+                    // runtime logs on every call it makes.
-+                    const {fn_name}Enabled = !!globalThis?.process?.env?.JCO_DEBUG;
++                    // Read once, as each process.env read queries Node.js's environment. A host that refuses
++                    // the read (Deno without JCO_DEBUG in a scoped --allow-env) is not debugging.
++                    const {fn_name}Enabled = (() => {{ try {{ return !!globalThis?.process?.env?.JCO_DEBUG; }} catch {{ return false; }} }})();
                      const {fn_name} = (...args) => {{
 -                        if (!globalThis?.process?.env?.JCO_DEBUG) {{ return; }}
 +                        if (!{fn_name}Enabled) {{ return; }}
