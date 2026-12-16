@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "releaseTag": "jco-bindgen-v1.41.0-netwasm.7",
   "assetName": "jco-bindgen-1.41.0-netwasm.7.zip",
   "effectiveVersion": "1.41.0+netwasm.7",
@@ -31,7 +31,23 @@
     "pathRemapping": {
       "source": "/_/jco",
       "cargoHome": "/_/cargo"
-    }
+    },
+    "transpileCommands": [
+      [
+        "pnpm",
+        "--dir",
+        "packages/jco-transpile",
+        "run",
+        "setup:jco:vendor"
+      ],
+      [
+        "pnpm",
+        "--dir",
+        "packages/jco-transpile",
+        "run",
+        "build:ts"
+      ]
+    ]
   },
   "smokeTest": {
     "fixture": "packages/jco-transpile/test/fixtures/components/runtime/flavorful.component.wasm",
@@ -43,11 +59,24 @@
   },
   "patch": {
     "path": "eng/jco-bindgen/jco-netwasm.patch",
-    "sha256": "c532f5c2df5b2e58d89f046a59219b2f04b575dfd80285d019ce54d9d041dfa9"
+    "sha256": "45635d383a67386f287fbf90962ab96b9509d955d28dbc228f256264065506b8"
   },
   "license": {
     "path": "eng/jco-bindgen/LICENSE.upstream",
     "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
   },
-  "outputPath": "packages/jco/obj/js-component-bindgen-component.core.wasm"
+  "outputs": [
+    {
+      "name": "js-component-bindgen-component.core.wasm",
+      "path": "packages/jco/obj/js-component-bindgen-component.core.wasm"
+    },
+    {
+      "name": "js-component-bindgen-component.js",
+      "path": "packages/jco/obj/js-component-bindgen-component.js"
+    },
+    {
+      "name": "transpile.js",
+      "path": "packages/jco-transpile/dist/transpile.js"
+    }
+  ]
 }

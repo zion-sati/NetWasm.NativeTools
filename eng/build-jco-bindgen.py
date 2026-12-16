@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Build the pinned patched Jco bindgen Wasm and write a path-free receipt."""
+"""Build the pinned patched Jco bindgen files and write a path-free receipt."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PINS_PATH = ROOT / "eng/jco-bindgen.json"
 USER_HOME = re.compile(rb"(?:[A-Za-z]:\\Users\\|/(?:Users|home)/)", re.IGNORECASE)
+MODULE_NAME = "js-component-bindgen-component.core.wasm"
+OUTPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
 def sha256(path: Path) -> str:
@@ -29,8 +31,18 @@ def sha256(path: Path) -> str:
 
 def pins() -> dict[str, object]:
     result = json.loads(PINS_PATH.read_text(encoding="utf-8"))
-    if result.get("schemaVersion") != 1:
+    if result.get("schemaVersion") != 2:
         raise ValueError("Unsupported Jco bindgen recipe schema.")
+    outputs = result.get("outputs")
+    if not isinstance(outputs, list) or not outputs or any(
+            not isinstance(entry, dict) or set(entry) != {"name", "path"} or
+            not OUTPUT_NAME.match(str(entry["name"])) or
+            not isinstance(entry["path"], str) or entry["path"].startswith("/") or
+            ".." in Path(entry["path"]).parts
+            for entry in outputs) or \
+            len({entry["name"] for entry in outputs}) != len(outputs) or \
+            MODULE_NAME not in {entry["name"] for entry in outputs}:
+        raise ValueError("Invalid Jco bindgen outputs.")
     upstream = result.get("upstream")
     build = result.get("build")
     if not isinstance(upstream, dict) or not isinstance(build, dict) or \
@@ -119,7 +131,7 @@ def require_version(
 
 def assert_path_free(binary: bytes, forbidden: list[Path]) -> None:
     if USER_HOME.search(binary):
-        raise ValueError("Jco bindgen module contains a user home-directory path.")
+        raise ValueError("Jco bindgen output contains a user home-directory path.")
     for path in forbidden:
         spellings = {str(path), str(path.resolve())}
         forms = {
@@ -129,7 +141,7 @@ def assert_path_free(binary: bytes, forbidden: list[Path]) -> None:
                           spelling.replace("/", "\\"))
         }
         if any(value and value in binary for value in forms):
-            raise ValueError("Jco bindgen module contains a build-directory path.")
+            raise ValueError("Jco bindgen output contains a build-directory path.")
 
 
 def build(output: Path, receipt_path: Path, cache: Path) -> None:
@@ -200,11 +212,16 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
             env=environment,
             check=True,
         )
-        built = source / config["outputPath"]
-        binary = built.read_bytes()
+        # The bindgen's generated bindings and jco-transpile's compiled API ship with the module:
+        # the module's interface and the code that reads its results change together.
+        for command in build_config["transpileCommands"]:
+            subprocess.run(command, cwd=source, env=environment, check=True)
+        built = {entry["name"]: (source / entry["path"]).read_bytes() for entry in config["outputs"]}
+        binary = built[MODULE_NAME]
         if len(binary) < 1_000_000 or binary[:4] != b"\0asm":
             raise ValueError("Jco bindgen build did not produce the expected Wasm module.")
-        assert_path_free(binary, [source, cargo_home, cache, temporary])
+        for contents in built.values():
+            assert_path_free(contents, [source, cargo_home, cache, temporary])
 
         smoke_config = config["smokeTest"]
         smoke_root = temporary / "smoke"
@@ -216,6 +233,7 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
                 str(source / smoke_config["fixture"]),
                 str(smoke_root / "generated.js"),
                 str(source / smoke_config["debugLogFixture"]),
+                str(source / "packages/jco-transpile/dist/transpile.js"),
             ],
             cwd=source,
             env=environment,
@@ -230,22 +248,25 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
             for marker in smoke_config["requiredJavaScript"]
         ):
             raise ValueError("Patched Jco bindgen transpilation smoke test failed.")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(binary)
+        output.mkdir(parents=True)
+        for name, contents in built.items():
+            (output / name).write_bytes(contents)
 
     source_commit = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
     ).strip()
     receipt = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "sourceCommit": source_commit,
         "jcoCommit": upstream["revision"],
         "effectiveVersion": config["effectiveVersion"],
         "sourceArchiveSha256": sha256(archive),
         "sourceTreeSha256": upstream["sourceTreeSha256"],
         "patchSha256": patch_config["sha256"],
-        "outputSha256": hashlib.sha256(binary).hexdigest(),
-        "outputSize": len(binary),
+        "outputs": {
+            name: {"sha256": hashlib.sha256(contents).hexdigest(), "size": len(contents)}
+            for name, contents in sorted(built.items())
+        },
         "testCommand": build_config["testCommand"],
         "command": build_config["command"],
         "pathRemapping": remapping,
@@ -257,17 +278,17 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
     }
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     receipt_path.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
-    print(f"Built patched Jco bindgen Wasm: {len(binary):,} bytes, "
-          f"SHA-256 {receipt['outputSha256']}")
+    for name, output_receipt in receipt["outputs"].items():
+        print(f"Built {name}: {output_receipt['size']:,} bytes, SHA-256 {output_receipt['sha256']}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     args = parser.parse_args()
-    build(args.output.resolve(), args.receipt.resolve(), args.cache.resolve())
+    build(args.output_dir.resolve(), args.receipt.resolve(), args.cache.resolve())
     return 0
 
 

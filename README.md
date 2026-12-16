@@ -1,6 +1,6 @@
 # NetWasm NativeTools
 
-Pinned native build recipes and release assets for tools used to build NetWasm applications. The repository builds `wasm-ld` for Windows ARM64, NetWasm's patched Jco bindgen Wasm, and a multithreaded browser build of Binaryen's `wasm-opt` on GitHub Actions. Built tools belong in versioned GitHub Releases, not Git.
+Pinned native build recipes and release assets for tools used to build NetWasm applications. The repository builds `wasm-ld` for Windows ARM64, NetWasm's patched Jco bindgen, and a multithreaded browser build of Binaryen's `wasm-opt` on GitHub Actions. Built tools belong in versioned GitHub Releases, not Git.
 
 This repository and its `wasm-ld` release assets use LLVM's [Apache-2.0 license with LLVM Exceptions](LICENSE.txt). Each release archive includes the pinned upstream LLVM and LLD licenses, bundled third-party notices, and a build receipt.
 
@@ -12,30 +12,48 @@ The release contains `wasm-ld-<LLVM version>-win-arm64.<build>.zip` and `SHA256S
 
 The receipt records the LLVM commit and selected source-tree digest, the actual downloaded source archive hash, compiler/CMake/Ninja/Windows SDK versions, build flags, builder commit, and executable hash. Separate builds have produced different executable hashes from the same source and toolchain versions, so this repository does not claim byte-for-byte reproducibility. The published release asset is the immutable input for NetWasm's host-tools package.
 
-## Patched Jco bindgen Wasm
+## Patched Jco bindgen
 
-The patch adds `_util.isComponentError` to Jco's generated modules: a predicate
-that recognizes the `ComponentError` a declared WIT `result` error throws by
-module-private identity, so hosts can tell a declared error from any other
-exception without trusting error properties. Jco 1.41 already exports
-interfaces under their exact component names, which earlier versions of this
-patch also preserved.
+The patch changes Jco's bindgen and its transpile API:
+
+- Generated modules export `_util.isComponentError`: a predicate that
+  recognizes the `ComponentError` a declared WIT `result` error throws by
+  module-private identity, so hosts can tell a declared error from any other
+  exception without trusting error properties.
+- The generated WASI 0.3 runtime completes stream reads with values the host
+  already supplied, resumes yielded guests without a timer's minimum delay,
+  has host copies wait on the event rather than a timer, releases what finished
+  streams, futures and calls hold, wakes its scheduler on readiness and copies
+  byte streams in bulk.
+- The generated code reads `JCO_DEBUG` inside a `try`, so it loads under a host
+  that refuses the read, such as Deno with a scoped `--allow-env`.
+- A core module the component holds unchanged comes back from the bindgen as
+  its byte range in the component rather than a copy, and jco-transpile's
+  `transpileBytes` takes those bytes from the component. One list returned from
+  a component holds at most 2^28 - 1 bytes, so without this a core module of
+  256 MiB or more cannot be transpiled
+  ([bytecodealliance/jco#2642](https://github.com/bytecodealliance/jco/issues/2642)).
+
+The bindgen module's results and the code that reads them change together, so a
+release ships three files built from the same source: the bindgen module, its
+generated JavaScript bindings and jco-transpile's compiled `transpile.js`.
 
 [`eng/jco-bindgen.json`](eng/jco-bindgen.json) pins the upstream Jco revision and
 source tree, NetWasm patch, license, Rust, Node, pnpm, canonical source paths,
-and next release identity. The
+the files a release ships and the next release identity. The
 [`release-jco-bindgen`](.github/workflows/release-jco-bindgen.yml) workflow runs
 only when started manually from `main`. It builds on GitHub's Linux runner,
 remaps the checkout and Cargo registry roots before Rust records panic
-locations, rejects user-home and build-directory paths in the resulting Wasm,
-exercises that exact module against Jco's declared-error fixture, and packages
-a path-free build receipt with the patch and upstream license.
+locations, rejects user-home and build-directory paths in every file it ships,
+and exercises those exact files: Jco's declared-error fixture, a `JCO_DEBUG`
+read that the host refuses, core modules returned as ranges of the component,
+and `transpile.js` writing them as the component's bytes. It packages the files
+with a path-free build receipt, the patch and the upstream license.
 
-The release contains
-`jco-bindgen-<Jco version>-netwasm.<patch>.<build>.zip` and `SHA256SUMS`.
-Consumers pin the tag, asset name, archive hash, module hash, and builder commit.
-A changed source, patch, recipe, or toolchain gets a new immutable build
-revision.
+The release contains `jco-bindgen-<Jco version>-netwasm.<build>.zip` and
+`SHA256SUMS`. Consumers pin the tag, asset name, archive hash, each file's hash
+and the builder commit. A changed source, patch, recipe, or toolchain gets a new
+immutable build revision.
 
 ## Multithreaded browser wasm-opt
 
