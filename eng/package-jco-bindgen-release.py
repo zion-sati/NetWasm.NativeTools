@@ -23,7 +23,7 @@ PROVENANCE_FILES = (RECEIPT_NAME, PATCH_NAME, LICENSE_NAME)
 RECEIPT_FIELDS = {
     "schemaVersion", "sourceCommit", "jcoCommit", "effectiveVersion",
     "sourceArchiveSha256", "sourceTreeSha256", "patchSha256",
-    "outputs", "testCommand", "command", "pathRemapping",
+    "outputs", "testCommands", "command", "pathRemapping",
     "smokeFixture",
     "rustcVersion", "cargoVersion", "nodeVersion", "pnpmVersion",
 }
@@ -76,7 +76,7 @@ def validate_receipt(
             receipt["sourceTreeSha256"] != upstream["sourceTreeSha256"] or \
             receipt["patchSha256"] != patch["sha256"] or \
             receipt["outputs"] != expected_outputs or \
-            receipt["testCommand"] != build["testCommand"] or \
+            receipt["testCommands"] != build["testCommands"] or \
             receipt["command"] != build["command"] or \
             receipt["pathRemapping"] != build["pathRemapping"] or \
             receipt["smokeFixture"] != config["smokeTest"]["fixture"] or \

@@ -53,6 +53,14 @@ class JcoBindgenBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "build-directory"):
             BUILD.assert_path_free(str(build_root).encode(), [build_root])
 
+    def test_outputs_include_every_module_the_bindings_load(self):
+        bindings = b"""getCoreModule('a.core.wasm'); getCoreModule("a.core2.wasm")"""
+        BUILD.assert_loads_only_outputs({"a.js": bindings, "a.core.wasm": b"", "a.core2.wasm": b""})
+        with self.assertRaisesRegex(ValueError, "leave out modules they load: a.core2.wasm"):
+            BUILD.assert_loads_only_outputs({"a.js": bindings, "a.core.wasm": b""})
+        with self.assertRaisesRegex(ValueError, "load no core module"):
+            BUILD.assert_loads_only_outputs({"a.js": b"", "a.core.wasm": b""})
+
     def test_pins_bind_source_patch_license_and_remapping(self):
         config = BUILD.pins()
         self.assertEqual("/_/jco", config["build"]["pathRemapping"]["source"])
@@ -63,13 +71,14 @@ class JcoBindgenBuildTests(unittest.TestCase):
         self.assertEqual(config["license"]["sha256"],
                          BUILD.sha256(ROOT / config["license"]["path"]))
 
-
-    def test_pins_ship_the_module_with_its_bindings_and_transpile_api(self):
+    def test_pins_ship_the_module_with_its_bindings(self):
         config = BUILD.pins()
         self.assertEqual(
             ["js-component-bindgen-component.core.wasm",
-             "js-component-bindgen-component.js",
-             "transpile.js"],
+             "js-component-bindgen-component.core2.wasm",
+             "js-component-bindgen-component.core3.wasm",
+             "js-component-bindgen-component.core4.wasm",
+             "js-component-bindgen-component-instantiation.js"],
             [entry["name"] for entry in config["outputs"]])
 
     def test_pins_reject_an_output_outside_the_source_tree(self):
@@ -106,14 +115,14 @@ class JcoBindgenPackageTests(unittest.TestCase):
                 name: {"sha256": PACKAGE.sha256(contents), "size": len(contents)}
                 for name, contents in sorted(outputs.items())
             },
-            "testCommand": config["build"]["testCommand"],
+            "testCommands": config["build"]["testCommands"],
             "command": config["build"]["command"],
             "pathRemapping": config["build"]["pathRemapping"],
             "smokeFixture": config["smokeTest"]["fixture"],
             "rustcVersion": "rustc 1.98.1 (48a229cea 2026-09-01)",
             "cargoVersion": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
             "nodeVersion": "v26.7.0",
-            "pnpmVersion": "10.17.1",
+            "pnpmVersion": "11.28.11",
         }
 
     def test_archive_round_trips_exact_inventory_and_receipt(self):
@@ -155,9 +164,9 @@ class JcoBindgenPackageTests(unittest.TestCase):
         outputs = outputs_for(config, b"\0asm" + b"x" * 1_000_000)
         receipt = self.receipt(config, outputs, source_commit)
         changed = dict(outputs)
-        changed["transpile.js"] += b"// changed\n"
+        changed["js-component-bindgen-component-instantiation.js"] += b"// changed\n"
         missing = dict(outputs)
-        del missing["js-component-bindgen-component.js"]
+        del missing["js-component-bindgen-component-instantiation.js"]
 
         for candidate in (changed, missing):
             with self.assertRaisesRegex(ValueError, "receipt"):

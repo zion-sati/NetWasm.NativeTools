@@ -2,99 +2,154 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { Buffer } from 'node:buffer';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import vm from 'node:vm';
 
-const [bindgenPath, componentPath, outputPath, debugLogComponentPath, transpilePath] = process.argv.slice(2);
-if (!bindgenPath || !componentPath || !outputPath || !debugLogComponentPath || !transpilePath) {
-    throw new Error('Expected bindgen module, component fixture, output, debug-log fixture and transpile.js paths.');
+const [transpilePath, componentPath, outputPath, guestWaitsPath] = process.argv.slice(2);
+if (!transpilePath || !componentPath || !outputPath || !guestWaitsPath) {
+    throw new Error('Expected transpile.js, the component fixture, the output and the guest-waits fixture paths.');
 }
 
-// Import the wrapper generated beside the newly built core Wasm. This avoids
-// accidentally exercising the released @bytecodealliance/jco-transpile copy
-// that pnpm installs for the Jco CLI while building the pinned source tree.
-const { $init, generate } = await import(pathToFileURL(bindgenPath));
-await $init;
-
-const transpile = async (path) => generate(await readFile(path), {
+// Import the API built beside the new bindgen. This avoids accidentally exercising the released
+// @bytecodealliance/jco-transpile copy that pnpm installs for the Jco CLI while building the pinned source tree.
+const { transpileBytes } = await import(pathToFileURL(transpilePath));
+const transpile = async (component) => (await transpileBytes(component, {
     name: 'smoke',
-    map: [],
-    instantiation: { tag: 'async' },
-    validLiftingOptimization: false,
-    tracing: false,
-    noNodejsCompat: false,
-    noTypescript: false,
-    tlaCompat: false,
-    base64Cutoff: 5000,
-    noNamespacedExports: false,
-    multiMemory: false,
+    instantiation: 'async',
     bindgenEnableWasmExnref: true,
     strict: true,
-    idlImports: false,
-    asmjs: false,
+    wasiShim: false,
+    quiet: true,
+    emitTypescriptDeclarations: false,
+    noComponentErrorWrapping: false,
+})).files;
+const failures = [];
+const check = async (what, run) => {
+    try {
+        await run();
+    } catch (error) {
+        failures.push(`${what}: ${error?.message ?? error}`);
+    }
+};
+
+const component = await readFile(componentPath);
+const generated = await transpile(component);
+const javascript = Buffer.from(generated['smoke.js']).toString('utf8');
+await writeFile(outputPath, javascript, 'utf8');
+
+// A host may refuse the read: Deno with a scoped --allow-env throws NotCapable from process.env.
+await check('Bindings load without reading the environment', () => {
+    if (javascript.includes('JCO_DEBUG')) {
+        throw new Error('the bindings read JCO_DEBUG');
+    }
 });
 
-const javascriptOf = (generated) => generated.files
-    .filter(([name]) => name.endsWith('.js'))
-    .map(([name, contents]) => {
-        if (contents.tag !== 'bytes') {
-            throw new Error(`${name} came back as ${contents.tag}, not bytes.`);
+// One list returned from a component holds at most 2^28 - 1 bytes, so the bindgen returns a core module that the
+// component holds unchanged as a range of it.
+await check('A core module of 256 MiB transpiles', async () => {
+    const module = coreModuleOf(256 * 1024 * 1024);
+    const files = await transpile(componentOf(module));
+    if (Buffer.compare(Buffer.from(files['smoke.core.wasm']), Buffer.from(module)) !== 0) {
+        throw new Error('the written core module differs from the one in the component');
+    }
+});
+
+const waits = await transpile(await readFile(guestWaitsPath));
+const directory = await mkdtemp(join(tmpdir(), 'jco-smoke-'));
+try {
+    await writeFile(join(directory, 'package.json'), '{"type":"module"}');
+    await writeFile(join(directory, 'waits.js'), waits['smoke.js']);
+    const { instantiate } = await import(pathToFileURL(join(directory, 'waits.js')));
+    const createGuest = () => instantiate((path) => WebAssembly.compile(waits[path]), {});
+
+    await check('An instance recognizes its declared errors, and only those', async () => {
+        const guest = await createGuest();
+        let declared;
+        try {
+            guest.fail();
+        } catch (error) {
+            declared = error;
         }
-        return new TextDecoder().decode(contents.val);
-    })
-    .join('\n');
-const component = await readFile(componentPath);
-const generated = await transpile(componentPath);
-await writeFile(outputPath, javascriptOf(generated), 'utf8');
-
-// A core module the component holds unchanged comes back as its byte range in the component, not a copy, so its size
-// is not limited by the Component Model's cap on one list returned from a component.
-const ranges = generated.files.filter(([name]) => name.endsWith('.wasm'));
-if (ranges.length === 0) {
-    throw new Error('The component fixture generated no core module file.');
-}
-const rangeBytes = new Map();
-for (const [name, contents] of ranges) {
-    if (contents.tag !== 'component-range') {
-        throw new Error(`${name} came back as ${contents.tag}, not as a range of the component.`);
-    }
-    const start = Number(contents.val.offset);
-    const bytes = component.subarray(start, start + Number(contents.val.length));
-    if (!WebAssembly.validate(bytes)) {
-        throw new Error(`${name}'s range of the component is not a valid core module.`);
-    }
-    rangeBytes.set(name, bytes);
-}
-
-// jco-transpile's compiled API turns each range back into the module's bytes.
-const { transpileBytes } = await import(pathToFileURL(transpilePath));
-const transpiled = await transpileBytes(new Uint8Array(component), { name: 'smoke', instantiation: 'async' });
-for (const [name, bytes] of rangeBytes) {
-    const written = Object.entries(transpiled.files).find(([path]) => path.endsWith(name))?.[1];
-    if (!written || Buffer.compare(Buffer.from(written), Buffer.from(bytes)) !== 0) {
-        throw new Error(`transpile.js did not write ${name} as the component's bytes.`);
-    }
-}
-
-// The bindings read JCO_DEBUG once, when they load. A host may refuse the read: Deno with a scoped --allow-env throws
-// NotCapable from process.env. Such a host is not debugging, and the bindings must still load there.
-{
-    const read = javascriptOf(await transpile(debugLogComponentPath)).match(/const (\w+)Enabled = (.+);\n/);
-    if (!read) {
-        throw new Error('The debug-log component generated no JCO_DEBUG read.');
-    }
-    const refusing = {
-        process: { get env() { throw new Error('NotCapable: Requires env access to "JCO_DEBUG"'); } },
-    };
-    for (const [context, expected] of [
-        [refusing, false],
-        [{ process: { env: { JCO_DEBUG: '1' } } }, true],
-        [{ process: { env: {} } }, false],
-        [{}, false],
-    ]) {
-        if (vm.runInNewContext(read[2], context) !== expected) {
-            throw new Error(`The JCO_DEBUG read gave ${!expected} where ${expected} was expected.`);
+        const { isComponentError } = guest._util;
+        const imitation = Object.assign(new Error(declared.message), { name: declared.name, payload: 7 });
+        if (declared.payload !== 7 || !isComponentError(declared) || isComponentError(imitation)) {
+            throw new Error('a declared error was not told from an error that looks like it');
         }
-    }
+    });
+
+    await check('A stream read completes with the values its source already supplied', async () => {
+        const source = {
+            async *[Symbol.asyncIterator]() {
+                yield new Uint8Array([1, 2, 3, 4, 5]);
+                await new Promise(() => {});
+            },
+        };
+        let timer;
+        const stalled = new Promise((resolve) => (timer = setTimeout(resolve, 5000, 'nothing within 5 seconds')));
+        const count = await Promise.race([(await createGuest()).readRest(source), stalled]);
+        clearTimeout(timer);
+        if (count !== 3) {
+            throw new Error(`the second read got ${count}, not the 3 bytes left`);
+        }
+    });
+
+    await check('A yielded guest resumes without a clamped timer', async () => {
+        const guest = await createGuest();
+        const { setTimeout: original } = globalThis;
+        let timers = 0;
+        globalThis.setTimeout = (callback, delay, ...values) => {
+            timers += !delay || delay <= 1 ? 1 : 0;
+            return original(callback, delay, ...values);
+        };
+        try {
+            await guest.yieldOften();
+        } finally {
+            globalThis.setTimeout = original;
+        }
+        // The runtime may schedule a few deadlock checks, but not one timer for each of the 64 yields.
+        if (timers >= 64) {
+            throw new Error(`${timers} timers for 64 yields`);
+        }
+    });
+} finally {
+    await rm(directory, { recursive: true });
+}
+
+if (failures.length > 0) {
+    throw new Error(`Patched Jco bindgen smoke test failed:\n${failures.join('\n')}`);
+}
+// The stalled stream source leaves nothing that keeps the process alive, but a failed read would.
+process.exit(0);
+
+/** Encodes an unsigned LEB128 integer. */
+function leb(value) {
+    const bytes = [];
+    do {
+        const rest = Math.floor(value / 128);
+        bytes.push((value % 128) | (rest > 0 ? 128 : 0));
+        value = rest;
+    } while (value > 0);
+    return bytes;
+}
+
+/** A core module that is empty but for a custom section of `size` bytes. */
+function coreModuleOf(size) {
+    const name = [3, 112, 97, 100];
+    const header = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0, ...leb(name.length + size), ...name];
+    const module = new Uint8Array(header.length + size);
+    module.set(header);
+    return module;
+}
+
+/** A component that embeds and instantiates one core module. */
+function componentOf(module) {
+    const header = [0, 0x61, 0x73, 0x6d, 0x0d, 0, 1, 0, 1, ...leb(module.length)];
+    const instance = [2, 4, 1, 0, 0, 0];
+    const result = new Uint8Array(header.length + module.length + instance.length);
+    result.set(header);
+    result.set(module, header.length);
+    result.set(instance, header.length + module.length);
+    return result;
 }

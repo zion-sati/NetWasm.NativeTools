@@ -1,26 +1,44 @@
 {
   "schemaVersion": 2,
-  "releaseTag": "jco-bindgen-v1.41.0-netwasm.7",
-  "assetName": "jco-bindgen-1.41.0-netwasm.7.zip",
-  "effectiveVersion": "1.41.0+netwasm.7",
+  "releaseTag": "jco-bindgen-v1.44.0-netwasm.1",
+  "assetName": "jco-bindgen-1.44.0-netwasm.1.zip",
+  "effectiveVersion": "1.44.0+netwasm.1",
   "upstream": {
     "repository": "https://github.com/bytecodealliance/jco",
-    "revision": "04fe1e247df7c53a09ac047b30f24fa2386aa7c8",
-    "tag": "jco-v1.41.0",
-    "sourceArchiveUrl": "https://codeload.github.com/bytecodealliance/jco/tar.gz/04fe1e247df7c53a09ac047b30f24fa2386aa7c8",
-    "sourceArchiveSha256": "6707aece74dda53d83eae8d2118c136f13fffefb885a4cabe41291ade9f8be89",
-    "sourceTreeSha256": "d9338fcae5f2454b07203d4ca993c9a9ae5b8f59c3cc3e72063f03c6dc58f7c5"
+    "revision": "39bd7e2731e644a4906045a405f06f5320dcb84d",
+    "tag": "jco-v1.44.0",
+    "sourceArchiveUrl": "https://codeload.github.com/bytecodealliance/jco/tar.gz/39bd7e2731e644a4906045a405f06f5320dcb84d",
+    "sourceArchiveSha256": "ca499b6f0a704567b3b175a60e4950a664af07693ab3a90d030388a14db7dad3",
+    "sourceTreeSha256": "d5f34a0fa2b5cdd4f8743347e2a566f3a38476806e820823275eb955f6b970a6"
   },
   "build": {
     "rust": "1.98.1",
     "node": "26.7.0",
-    "pnpm": "10.17.1",
-    "testCommand": [
-      "cargo",
-      "test",
-      "-p",
-      "js-component-bindgen",
-      "--lib"
+    "pnpm": "11.28.11",
+    "testCommands": [
+      [
+        "pnpm",
+        "--filter",
+        "@bytecodealliance/jco-cm-runtime",
+        "run",
+        "test"
+      ],
+      [
+        "pnpm",
+        "--filter",
+        "@bytecodealliance/jco-transpile",
+        "run",
+        "check:embedded-runtime"
+      ],
+      [
+        "cargo",
+        "test",
+        "-p",
+        "js-component-bindgen",
+        "--lib",
+        "--test",
+        "async_import_results"
+      ]
     ],
     "command": [
       "cargo",
@@ -51,15 +69,14 @@
   },
   "smokeTest": {
     "fixture": "packages/jco-transpile/test/fixtures/components/runtime/flavorful.component.wasm",
-    "debugLogFixture": "packages/jco-transpile/test/fixtures/components/p3/cli/p3-cli-hello-stdout.wasm",
+    "guestWaits": "eng/jco-bindgen/guest-waits.wat",
     "requiredJavaScript": [
-      "componentErrorInstances",
       "isComponentError"
     ]
   },
   "patch": {
     "path": "eng/jco-bindgen/jco-netwasm.patch",
-    "sha256": "45635d383a67386f287fbf90962ab96b9509d955d28dbc228f256264065506b8"
+    "sha256": "f70ccbe1af6cd7ec8459751737f2a6ae323e8802dd155e59af9cfae7cfd6a121"
   },
   "license": {
     "path": "eng/jco-bindgen/LICENSE.upstream",
@@ -71,12 +88,20 @@
       "path": "packages/jco/obj/js-component-bindgen-component.core.wasm"
     },
     {
-      "name": "js-component-bindgen-component.js",
-      "path": "packages/jco/obj/js-component-bindgen-component.js"
+      "name": "js-component-bindgen-component.core2.wasm",
+      "path": "packages/jco/obj/js-component-bindgen-component.core2.wasm"
     },
     {
-      "name": "transpile.js",
-      "path": "packages/jco-transpile/dist/transpile.js"
+      "name": "js-component-bindgen-component.core3.wasm",
+      "path": "packages/jco/obj/js-component-bindgen-component.core3.wasm"
+    },
+    {
+      "name": "js-component-bindgen-component.core4.wasm",
+      "path": "packages/jco/obj/js-component-bindgen-component.core4.wasm"
+    },
+    {
+      "name": "js-component-bindgen-component-instantiation.js",
+      "path": "packages/jco/obj/js-component-bindgen-component-instantiation.js"
     }
   ]
 }

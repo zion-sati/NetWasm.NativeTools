@@ -14,29 +14,27 @@ The receipt records the LLVM commit and selected source-tree digest, the actual 
 
 ## Patched Jco bindgen
 
-The patch changes Jco's bindgen and its transpile API:
+The patch changes the Component Model runtime that Jco puts into the bindings it
+generates, and one part of its bindgen:
 
-- Generated modules export `_util.isComponentError`: a predicate that
-  recognizes the `ComponentError` a declared WIT `result` error throws by
-  module-private identity, so hosts can tell a declared error from any other
-  exception without trusting error properties.
-- The generated WASI 0.3 runtime completes stream reads with values the host
-  already supplied, resumes yielded guests without a timer's minimum delay,
-  has host copies wait on the event rather than a timer, releases what finished
-  streams, futures and calls hold, wakes its scheduler on readiness and copies
-  byte streams in bulk.
-- The generated code reads `JCO_DEBUG` inside a `try`, so it loads under a host
-  that refuses the read, such as Deno with a scoped `--allow-env`.
-- A core module the component holds unchanged comes back from the bindgen as
-  its byte range in the component rather than a copy, and jco-transpile's
-  `transpileBytes` takes those bytes from the component. One list returned from
-  a component holds at most 2^28 - 1 bytes, so without this a core module of
-  256 MiB or more cannot be transpiled
-  ([bytecodealliance/jco#2642](https://github.com/bytecodealliance/jco/issues/2642)).
+- A suspended guest resumes as soon as an event becomes pending, a subtask
+  resolves or backpressure is released, rather than when a 10 ms timer next
+  polls.
+- A host read or write of a stream or future settles as soon as its event is
+  pending, not on a timer or a macrotask later: a guest resumed on the next
+  macrotask may compute without waiting again, and what it wrote is then out.
+- What finished streams and futures held is released: they leave their maps once
+  both ends are dropped, and the ends that the host holds leave the component's
+  tables when the host is done with them.
+- Bytes that a host stream supplies reach the guest as `Uint8Array`s copied in
+  bulk rather than one at a time.
+- An asynchronous import's results are lowered once, when the call returns, so a
+  returned resource, string or list no longer leaves a second copy behind.
 
-The bindgen module's results and the code that reads them change together, so a
-release ships three files built from the same source: the bindgen module, its
-generated JavaScript bindings and jco-transpile's compiled `transpile.js`.
+A release ships the bindgen component as jco-transpile loads it: the bindgen
+module, which embeds the runtime, the small core modules beside it and the
+generated JavaScript bindings that instantiate them. They come from one build and
+work only together, since the compiler decides the order of the modules' imports.
 
 [`eng/jco-bindgen.json`](eng/jco-bindgen.json) pins the upstream Jco revision and
 source tree, NetWasm patch, license, Rust, Node, pnpm, canonical source paths,
@@ -45,10 +43,12 @@ the files a release ships and the next release identity. The
 only when started manually from `main`. It builds on GitHub's Linux runner,
 remaps the checkout and Cargo registry roots before Rust records panic
 locations, rejects user-home and build-directory paths in every file it ships,
-and exercises those exact files: Jco's declared-error fixture, a `JCO_DEBUG`
-read that the host refuses, core modules returned as ranges of the component,
-and `transpile.js` writing them as the component's bytes. It packages the files
-with a path-free build receipt, the patch and the upstream license.
+and exercises those exact files through jco-transpile's API: a declared error is
+told from an error that looks like it, bindings load without reading the
+environment, a core module of 256 MiB transpiles, a stream read completes with
+the values already supplied, and a yielded guest resumes without a clamped timer.
+It packages the files with a path-free build receipt, the patch and the upstream
+license.
 
 The release contains `jco-bindgen-<Jco version>-netwasm.<build>.zip` and
 `SHA256SUMS`. Consumers pin the tag, asset name, archive hash, each file's hash

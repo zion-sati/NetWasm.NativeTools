@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PINS_PATH = ROOT / "eng/jco-bindgen.json"
+CORE_MODULE = re.compile(rb"getCoreModule\(['\"]([^'\"]+)['\"]\)")
 USER_HOME = re.compile(rb"(?:[A-Za-z]:\\Users\\|/(?:Users|home)/)", re.IGNORECASE)
 MODULE_NAME = "js-component-bindgen-component.core.wasm"
 OUTPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -144,6 +145,21 @@ def assert_path_free(binary: bytes, forbidden: list[Path]) -> None:
             raise ValueError("Jco bindgen output contains a build-directory path.")
 
 
+def assert_loads_only_outputs(built: dict[str, bytes]) -> None:
+    """The bindings and the core modules they load are one build: the modules' import and
+    export order depends on the compiler, so none of them works with another build's."""
+    loaded = {
+        match.decode()
+        for name, contents in built.items() if name.endswith(".js")
+        for match in CORE_MODULE.findall(contents)
+    }
+    if not loaded:
+        raise ValueError("The Jco bindgen bindings load no core module.")
+    missing = sorted(loaded - built.keys())
+    if missing:
+        raise ValueError(f"The Jco bindgen outputs leave out modules they load: {', '.join(missing)}.")
+
+
 def build(output: Path, receipt_path: Path, cache: Path) -> None:
     if output.exists() or receipt_path.exists():
         raise ValueError("Jco bindgen build outputs must not already exist.")
@@ -200,26 +216,22 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
             env=environment,
             check=True,
         )
-        subprocess.run(
-            build_config["testCommand"],
-            cwd=source,
-            env=environment,
-            check=True,
-        )
+        for command in build_config["testCommands"]:
+            subprocess.run(command, cwd=source, env=environment, check=True)
         subprocess.run(
             build_config["command"],
             cwd=source,
             env=environment,
             check=True,
         )
-        # The bindgen's generated bindings and jco-transpile's compiled API ship with the module:
-        # the module's interface and the code that reads its results change together.
+        # The smoke test runs the built module through jco-transpile's own API, as its users do.
         for command in build_config["transpileCommands"]:
             subprocess.run(command, cwd=source, env=environment, check=True)
         built = {entry["name"]: (source / entry["path"]).read_bytes() for entry in config["outputs"]}
         binary = built[MODULE_NAME]
         if len(binary) < 1_000_000 or binary[:4] != b"\0asm":
             raise ValueError("Jco bindgen build did not produce the expected Wasm module.")
+        assert_loads_only_outputs(built)
         for contents in built.values():
             assert_path_free(contents, [source, cargo_home, cache, temporary])
 
@@ -229,11 +241,10 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
         subprocess.run(
             [
                 "node", str(ROOT / "eng/jco-bindgen-smoke.mjs"),
-                str(source / "packages/jco/obj/js-component-bindgen-component.js"),
+                str(source / "packages/jco-transpile/dist/transpile.js"),
                 str(source / smoke_config["fixture"]),
                 str(smoke_root / "generated.js"),
-                str(source / smoke_config["debugLogFixture"]),
-                str(source / "packages/jco-transpile/dist/transpile.js"),
+                str(ROOT / smoke_config["guestWaits"]),
             ],
             cwd=source,
             env=environment,
@@ -267,7 +278,7 @@ def build(output: Path, receipt_path: Path, cache: Path) -> None:
             name: {"sha256": hashlib.sha256(contents).hexdigest(), "size": len(contents)}
             for name, contents in sorted(built.items())
         },
-        "testCommand": build_config["testCommand"],
+        "testCommands": build_config["testCommands"],
         "command": build_config["command"],
         "pathRemapping": remapping,
         "smokeFixture": smoke_config["fixture"],

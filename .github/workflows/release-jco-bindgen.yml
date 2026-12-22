@@ -35,7 +35,7 @@ jobs:
         run: |
           rustup toolchain install 1.98.1 --profile minimal --target wasm32-wasip1
           rustup default 1.98.1
-          npm install --global pnpm@10.17.1
+          npm install --global pnpm@11.28.11
       - name: Read versioned release identity
         id: release
         shell: bash
@@ -91,7 +91,7 @@ jobs:
               f"Patched Jco bindgen `{pins['effectiveVersion']}` built from "
               f"upstream `{receipt['jcoCommit']}`.\n\n"
               "The release archive contains the bindgen module, its generated JavaScript "
-              "bindings, jco-transpile's compiled `transpile.js`, the source patch, the upstream "
+              "bindings, the source patch, the upstream "
               "license, and a path-free receipt binding the source, tools, path remapping, and "
               "each file's SHA-256. `SHA256SUMS` binds the archive.\n\n"
               f"Builder source: `{receipt['sourceCommit']}`. Use the exact versioned "
