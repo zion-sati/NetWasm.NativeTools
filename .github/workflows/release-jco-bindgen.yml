@@ -35,7 +35,7 @@ jobs:
         run: |
           rustup toolchain install 1.98.1 --profile minimal --target wasm32-wasip1
           rustup default 1.98.1
-          npm install --global pnpm@10.17.1
+          npm install --global pnpm@11.28.11
       - name: Read versioned release identity
         id: release
         shell: bash
@@ -56,18 +56,18 @@ jobs:
             echo 'This tag or release already exists; bump the build revision.' >&2
             exit 1
           fi
-      - name: Build patched Jco bindgen Wasm from pinned source
+      - name: Build patched Jco bindgen files from pinned source
         shell: bash
         run: |
           python eng/build-jco-bindgen.py \
-            --output "$RUNNER_TEMP/js-component-bindgen-component.core.wasm" \
+            --output-dir "$RUNNER_TEMP/jco-bindgen-outputs" \
             --receipt "$RUNNER_TEMP/jco-build-receipt.json" \
             --cache "$RUNNER_TEMP/native-inputs"
       - name: Verify and package release asset
         shell: bash
         run: |
           python eng/package-jco-bindgen-release.py \
-            --module "$RUNNER_TEMP/js-component-bindgen-component.core.wasm" \
+            --outputs "$RUNNER_TEMP/jco-bindgen-outputs" \
             --receipt "$RUNNER_TEMP/jco-build-receipt.json" \
             --output "$RUNNER_TEMP/release"
       - name: Retain candidate evidence
@@ -88,11 +88,12 @@ jobs:
           pins = json.loads(Path('eng/jco-bindgen.json').read_text())
           receipt = json.loads(Path(os.environ['RUNNER_TEMP'], 'jco-build-receipt.json').read_text())
           Path(os.environ['RUNNER_TEMP'], 'release-notes.md').write_text(
-              f"Patched Jco bindgen Wasm `{pins['effectiveVersion']}` built from "
+              f"Patched Jco bindgen `{pins['effectiveVersion']}` built from "
               f"upstream `{receipt['jcoCommit']}`.\n\n"
-              "The release archive contains the module, source patch, upstream license, "
-              "and a path-free receipt binding the source, tools, path remapping, and "
-              "output SHA-256. `SHA256SUMS` binds the archive.\n\n"
+              "The release archive contains the bindgen module, its generated JavaScript "
+              "bindings, the source patch, the upstream "
+              "license, and a path-free receipt binding the source, tools, path remapping, and "
+              "each file's SHA-256. `SHA256SUMS` binds the archive.\n\n"
               f"Builder source: `{receipt['sourceCommit']}`. Use the exact versioned "
               "asset and verify its SHA-256; do not use latest.\n",
               encoding='utf-8')
