@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
-  "releaseTag": "jco-bindgen-v1.44.0-netwasm.1",
-  "assetName": "jco-bindgen-1.44.0-netwasm.1.zip",
-  "effectiveVersion": "1.44.0+netwasm.1",
+  "releaseTag": "jco-bindgen-v1.44.0-netwasm.2",
+  "assetName": "jco-bindgen-1.44.0-netwasm.2.zip",
+  "effectiveVersion": "1.44.0+netwasm.2",
   "upstream": {
     "repository": "https://github.com/bytecodealliance/jco",
     "revision": "39bd7e2731e644a4906045a405f06f5320dcb84d",
@@ -76,7 +76,7 @@
   },
   "patch": {
     "path": "eng/jco-bindgen/jco-netwasm.patch",
-    "sha256": "f70ccbe1af6cd7ec8459751737f2a6ae323e8802dd155e59af9cfae7cfd6a121"
+    "sha256": "66e804aa4e37fbb247d8af742423dbaee767f43f83d8e438de109f3423a5f0b1"
   },
   "license": {
     "path": "eng/jco-bindgen/LICENSE.upstream",

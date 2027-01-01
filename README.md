@@ -30,6 +30,9 @@ generates, and one part of its bindgen:
   bulk rather than one at a time.
 - An asynchronous import's results are lowered once, when the call returns, so a
   returned resource, string or list no longer leaves a second copy behind.
+- What a host answers to a call that the guest has canceled is dropped. This is the
+  fix for [GHSA-c4p3-6q4h-f4xq](https://github.com/bytecodealliance/jco/security/advisories/GHSA-c4p3-6q4h-f4xq),
+  which is on Jco's main branch and not in Jco 1.44.0.
 
 A release ships the bindgen component as jco-transpile loads it: the bindgen
 module, which embeds the runtime, the small core modules beside it and the
