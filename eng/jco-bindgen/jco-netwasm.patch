@@ -1,5 +1,5 @@
 diff --git a/crates/js-component-bindgen/runtime/runtime-all.js b/crates/js-component-bindgen/runtime/runtime-all.js
-index 32ee3840441eafa16d4a5ef74f62fa69c4547da1..760db6546c19197e289805ab94914994e48fdf12 100644
+index 32ee3840..760db654 100644
 --- a/crates/js-component-bindgen/runtime/runtime-all.js
 +++ b/crates/js-component-bindgen/runtime/runtime-all.js
 @@ -1,5 +1,5 @@
@@ -853,7 +853,7 @@ index 32ee3840441eafa16d4a5ef74f62fa69c4547da1..760db6546c19197e289805ab94914994
  }
  const READABLE = {
 diff --git a/crates/js-component-bindgen/src/function_bindgen.rs b/crates/js-component-bindgen/src/function_bindgen.rs
-index 3a29fe774cc17371f3960a0604c178c13b65f25a..d0f517e23d5cc29dae6709808e91fb1eaa52ba64 100644
+index 3a29fe77..31aef6be 100644
 --- a/crates/js-component-bindgen/src/function_bindgen.rs
 +++ b/crates/js-component-bindgen/src/function_bindgen.rs
 @@ -471,6 +471,13 @@ fn instruction_requires_task_runtime(inst: &Instruction<'_>) -> bool {
@@ -903,7 +903,83 @@ index 3a29fe774cc17371f3960a0604c178c13b65f25a..d0f517e23d5cc29dae6709808e91fb1e
                  let tmp = self.tmp();
                  let vec = format!("vec{tmp}");
                  let result = format!("result{tmp}");
-@@ -3666,6 +3685,10 @@ impl Bindgen for FunctionBindgen<'_> {
+@@ -2845,6 +2864,12 @@ impl Bindgen for FunctionBindgen<'_> {
+                     "throw err;"
+                 };
+ 
++                // A guest can cancel a host import while the host is still working on it. The
++                // subtask has then resolved without a value, and the memory the result would
++                // go to is the guest's again.
++                let discards_late_result =
++                    task_managed && is_async && self.for_import == Some(true);
++
+                 // Build the JS expression that calls the callee
+                 let (call_prefix, call_wrapper, call_err_cleanup) = if is_async
+                     || self.requires_async_porcelain
+@@ -2890,6 +2915,19 @@ impl Bindgen for FunctionBindgen<'_> {
+                     )
+                 };
+ 
++                // A host commonly rejects a call that it aborted. Once the subtask has resolved,
++                // only a trap still matters.
++                let call_err_cleanup = if discards_late_result {
++                    let runtime_error_class = self.intrinsic(Intrinsic::WebAssemblyRuntimeError);
++                    format!(
++                        "if (!subtask?.isResolved() || err instanceof {runtime_error_class}) {{
++                            {call_err_cleanup}
++                        }}"
++                    )
++                } else {
++                    call_err_cleanup
++                };
++
+                 let call = if task_managed && is_async {
+                     // Hand the raw host return value to the subtask, so it can be disposed
+                     // if the guest cancels the call and discards the result
+@@ -3050,6 +3088,12 @@ impl Bindgen for FunctionBindgen<'_> {
+                         let trap_check = component_state.as_ref().map(|component_state| {
+                             format!("if ({component_state}.markTrapped(e)) {{ throw e; }}")
+                         });
++                        // (see `call_err_cleanup`: the error of a cancelled call has no taker)
++                        let skip_late_error = if discards_late_result {
++                            "if (!subtask?.isResolved()) "
++                        } else {
++                            ""
++                        };
+                         uwriteln!(
+                             self.src,
+                             r#"
+@@ -3060,7 +3104,7 @@ impl Bindgen for FunctionBindgen<'_> {
+                                     : {{ tag: 'ok', val: {host_ret} }};
+                             }} catch (e) {{
+                                 {trap_check}
+-                                ret = {{ tag: 'err', val: {err_payload}e) }};
++                                {skip_late_error}ret = {{ tag: 'err', val: {err_payload}e) }};
+                             }}
+                             "#,
+                             trap_check = trap_check.as_deref().unwrap_or_default(),
+@@ -3144,6 +3188,20 @@ impl Bindgen for FunctionBindgen<'_> {
+                     }
+                     self.clear_resource_borrows = false;
+                 }
++
++                // Lower nothing for a cancelled call: not the result, not what it allocates with
++                // `realloc`, and no handles. Resolving the host task only completes the task,
++                // as its subtask ignores the value.
++                if discards_late_result {
++                    uwriteln!(
++                        self.src,
++                        "if (subtask?.isResolved()) {{
++                            task.resolve([undefined]);
++                            task.exit();
++                            return;
++                        }}"
++                    );
++                }
+             }
+ 
+             Instruction::Return {
+@@ -3666,6 +3724,10 @@ impl Bindgen for FunctionBindgen<'_> {
              }
  
              Instruction::HandleLower { handle, name, .. } => {
@@ -914,7 +990,7 @@ index 3a29fe774cc17371f3960a0604c178c13b65f25a..d0f517e23d5cc29dae6709808e91fb1e
                  let (Handle::Own(ty) | Handle::Borrow(ty)) = handle;
                  let is_own = matches!(handle, Handle::Own(_));
                  let ResourceTable { imported, data } =
-@@ -3948,7 +3971,7 @@ impl Bindgen for FunctionBindgen<'_> {
+@@ -3948,7 +4010,7 @@ impl Bindgen for FunctionBindgen<'_> {
                  // (see `AsyncTaskIntrinsic::LowerImport` and `task.resolve`), so
                  // lowering the value inline here as well would consume/settle the
                  // `Promise` and double-lower it.
@@ -923,7 +999,7 @@ index 3a29fe774cc17371f3960a0604c178c13b65f25a..d0f517e23d5cc29dae6709808e91fb1e
                      results.push(future_arg.clone());
                      return;
                  }
-@@ -4316,7 +4339,7 @@ impl Bindgen for FunctionBindgen<'_> {
+@@ -4316,7 +4378,7 @@ impl Bindgen for FunctionBindgen<'_> {
                  // (see `AsyncTaskIntrinsic::LowerImport` and `task.resolve`), so
                  // lowering the value inline here as well would consume/lock the
                  // stream (e.g. a host `ReadableStream`) and double-lower it.
@@ -934,7 +1010,7 @@ index 3a29fe774cc17371f3960a0604c178c13b65f25a..d0f517e23d5cc29dae6709808e91fb1e
                  }
 diff --git a/crates/js-component-bindgen/tests/async_import_results.rs b/crates/js-component-bindgen/tests/async_import_results.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..41cbe3d586d84df862bca550ebbc8dd35909082f
+index 00000000..c5cb400c
 --- /dev/null
 +++ b/crates/js-component-bindgen/tests/async_import_results.rs
 @@ -0,0 +1,80 @@
@@ -1010,7 +1086,7 @@ index 0000000000000000000000000000000000000000..41cbe3d586d84df862bca550ebbc8dd3
 +        .expect("the bindings are generated");
 +    let js = std::str::from_utf8(js).unwrap();
 +    for (name, body) in host_calls(js) {
-+        for lowering in ["realloc", "utf8Encode", "ResourceTableCreateOwn", "instanceof"] {
++        for lowering in ["realloc", "utf8Encode", "ResourceTableCreateOwn", "ret instanceof"] {
 +            assert!(
 +                !body.to_lowercase().contains(&lowering.to_lowercase()),
 +                "`{name}` lowers its result inline ({lowering}):\n{body}"
@@ -1019,7 +1095,7 @@ index 0000000000000000000000000000000000000000..41cbe3d586d84df862bca550ebbc8dd3
 +    }
 +}
 diff --git a/packages/jco-cm-runtime/src/intrinsics/async-task/async-subtask.ts b/packages/jco-cm-runtime/src/intrinsics/async-task/async-subtask.ts
-index 4072c6ad0bd90b4a0f7a93cb5a69b7522b265f00..0caaaf256c33adde484657ca16f6d3ba3d2a384f 100644
+index 4072c6ad..0caaaf25 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/async-task/async-subtask.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/async-task/async-subtask.ts
 @@ -342,6 +342,10 @@ function defineAsyncSubtask() {
@@ -1034,7 +1110,7 @@ index 4072c6ad0bd90b4a0f7a93cb5a69b7522b265f00..0caaaf256c33adde484657ca16f6d3ba
                  try {
                      f(subtaskValue);
 diff --git a/packages/jco-cm-runtime/src/intrinsics/async-task/async-task.ts b/packages/jco-cm-runtime/src/intrinsics/async-task/async-task.ts
-index beeed54375851ae60341182486ada46c357833a6..7be60c998c03fe87d383fd2746c5d2f1730d5074 100644
+index beeed543..7be60c99 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/async-task/async-task.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/async-task/async-task.ts
 @@ -1248,6 +1248,7 @@ function defineAsyncTask() {
@@ -1046,7 +1122,7 @@ index beeed54375851ae60341182486ada46c357833a6..7be60c998c03fe87d383fd2746c5d2f1
                  componentIdx,
                  childTask,
 diff --git a/packages/jco-cm-runtime/src/intrinsics/buffers.ts b/packages/jco-cm-runtime/src/intrinsics/buffers.ts
-index c8306d17f2ed3b12ce626085391637ff000e5b4a..172c8c948b8ec964d80599e8463419ca7b5f1507 100644
+index c8306d17..172c8c94 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/buffers.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/buffers.ts
 @@ -107,10 +107,16 @@ function defineManagedBuffer() {
@@ -1122,7 +1198,7 @@ index c8306d17f2ed3b12ce626085391637ff000e5b4a..172c8c948b8ec964d80599e8463419ca
  }
  let sharedBufferManager: ReturnType<typeof defineBufferManager>;
 diff --git a/packages/jco-cm-runtime/src/intrinsics/component.ts b/packages/jco-cm-runtime/src/intrinsics/component.ts
-index b8b29e39782485b4c88f301b7076523c9e048883..b3e8d18a0f63234e6a99425092d8a7dd5aab653e 100644
+index b8b29e39..b3e8d18a 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/component.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/component.ts
 @@ -129,7 +129,8 @@ export function checkForDeadlock(context: ComponentDeadlockContext) {
@@ -1267,7 +1343,7 @@ index b8b29e39782485b4c88f301b7076523c9e048883..b3e8d18a0f63234e6a99425092d8a7dd
      };
  }
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/end.ts b/packages/jco-cm-runtime/src/intrinsics/future/end.ts
-index 347c57089e166d1c50171628e673111e4222b72f..f1fd775c1e1f75fd1d316f3e5806fd9658d9a701 100644
+index 347c5708..f1fd775c 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/end.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/end.ts
 @@ -44,6 +44,9 @@ export function initializeFutureEndClass(
@@ -1326,7 +1402,7 @@ index 347c57089e166d1c50171628e673111e4222b72f..f1fd775c1e1f75fd1d316f3e5806fd96
      }
  
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/host.ts b/packages/jco-cm-runtime/src/intrinsics/future/host.ts
-index 467c28081e51bb722c2ccf186bd9e9798fed68a8..f68badde3705bfde95effedcb571ac43d32e7ee9 100644
+index 467c2808..f68badde 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/host.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/host.ts
 @@ -8,7 +8,7 @@ import type {
@@ -1370,7 +1446,7 @@ index 467c28081e51bb722c2ccf186bd9e9798fed68a8..f68badde3705bfde95effedcb571ac43
              return futureEnd.promise();
          }
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/internal.ts b/packages/jco-cm-runtime/src/intrinsics/future/internal.ts
-index 59a4bfbc3fe272654c5c809fc0da769f3b77dfbd..6e36421c76c71cc49ae018aa66e0bc84a7d02a1b 100644
+index 59a4bfbc..6e36421c 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/internal.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/internal.ts
 @@ -17,6 +17,7 @@ function defineInternalFuture() {
@@ -1431,7 +1507,7 @@ index 59a4bfbc3fe272654c5c809fc0da769f3b77dfbd..6e36421c76c71cc49ae018aa66e0bc84
              return this.#elemMeta;
          }
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/operations.ts b/packages/jco-cm-runtime/src/intrinsics/future/operations.ts
-index 5056bec925156faf249921c1ec928064b42a691a..f5d9d47951aa336e006a1192b313ebf5208d23a5 100644
+index 5056bec9..f5d9d479 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/operations.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/operations.ts
 @@ -71,7 +71,7 @@ export function futureNewFromLift(_context: FutureNewFromLiftContext, ctx: Futur
@@ -1444,7 +1520,7 @@ index 5056bec925156faf249921c1ec928064b42a691a..f5d9d47951aa336e006a1192b313ebf5
      return future.createUserFuture();
  }
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/readable.ts b/packages/jco-cm-runtime/src/intrinsics/future/readable.ts
-index 292a4ffb992bdb60e3c765a9a100608564c4c978..fb49902fe477069b6b34fd7e5f132758746622cd 100644
+index 292a4ffb..fb49902f 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/readable.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/readable.ts
 @@ -26,6 +26,7 @@ export function initializeFutureReadableEndClass(_context: FutureReadableClassCo
@@ -1514,7 +1590,7 @@ index 292a4ffb992bdb60e3c765a9a100608564c4c978..fb49902fe477069b6b34fd7e5f132758
          }
  
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/state.ts b/packages/jco-cm-runtime/src/intrinsics/future/state.ts
-index 21f914820d0028ab7fc2c92dd2dea5cd5bc1783e..f8a364a0bd82969761b0e98f6cacfe18c3ad7480 100644
+index 21f91482..f8a364a0 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/state.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/state.ts
 @@ -80,6 +80,15 @@ export function createFuture(
@@ -1570,7 +1646,7 @@ index 21f914820d0028ab7fc2c92dd2dea5cd5bc1783e..f8a364a0bd82969761b0e98f6cacfe18
 +    });
 +}
 diff --git a/packages/jco-cm-runtime/src/intrinsics/future/writable.ts b/packages/jco-cm-runtime/src/intrinsics/future/writable.ts
-index 5c8c6f8fbf56dbe308e70704b37042cdfeeeda2f..426b8796e071ed2fb681f78dede32218efec124d 100644
+index 5c8c6f8f..426b8796 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/future/writable.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/future/writable.ts
 @@ -242,15 +242,7 @@ export function initializeFutureWritableEndClass(_context: FutureEndpointClassCo
@@ -1591,7 +1667,7 @@ index 5c8c6f8fbf56dbe308e70704b37042cdfeeeda2f..426b8796e071ed2fb681f78dede32218
                  if (!this.hasPendingEvent()) {
                      throw new Error('missing pending event after blocked future write');
 diff --git a/packages/jco-cm-runtime/src/intrinsics/lift.ts b/packages/jco-cm-runtime/src/intrinsics/lift.ts
-index 5386716865a68db0a57a99243d65a321afe4f212..8a8ab78e20fabb2c778ffb32301c95358a8ae2df 100644
+index 53867168..8a8ab78e 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/lift.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/lift.ts
 @@ -25,8 +25,8 @@ import type {
@@ -1628,7 +1704,7 @@ index 5386716865a68db0a57a99243d65a321afe4f212..8a8ab78e20fabb2c778ffb32301c9535
  
          return [stream, ctx];
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/end.ts b/packages/jco-cm-runtime/src/intrinsics/stream/end.ts
-index 370ded9e07af53b133cadc828c30c30d07838fa8..40ba580cf10460df7cb3bb683286d0ea9ab166e1 100644
+index 370ded9e..40ba580c 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/end.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/end.ts
 @@ -13,7 +13,6 @@ import type {
@@ -1665,7 +1741,7 @@ index 370ded9e07af53b133cadc828c30c30d07838fa8..40ba580cf10460df7cb3bb683286d0ea
  
          hasPendingEvent() {
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/host.ts b/packages/jco-cm-runtime/src/intrinsics/stream/host.ts
-index 851825e8961dc367c6f275a1d96513e4a066e854..9acb7f1a4e347a96df94d0263480675aad456686 100644
+index 851825e8..9acb7f1a 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/host.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/host.ts
 @@ -9,7 +9,7 @@ import type {
@@ -1718,7 +1794,7 @@ index 851825e8961dc367c6f275a1d96513e4a066e854..9acb7f1a4e347a96df94d0263480675a
          }
      };
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/injection.ts b/packages/jco-cm-runtime/src/intrinsics/stream/injection.ts
-index fd88a8f12f67fedeaa5e2d5da13ddc4b966b7423..9fc0b205a1f410d9ff2508d7d45d1a0b9e3c755a 100644
+index fd88a8f1..9fc0b205 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/injection.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/injection.ts
 @@ -28,9 +28,20 @@ export function genStreamHostInjectFn(
@@ -1853,7 +1929,7 @@ index fd88a8f12f67fedeaa5e2d5da13ddc4b966b7423..9fc0b205a1f410d9ff2508d7d45d1a0b
          return doNothingFn;
      };
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/internal.ts b/packages/jco-cm-runtime/src/intrinsics/stream/internal.ts
-index da4a1d523269d92dd233f700a20966494241dad3..76c21fdb8e2613e1092725f370a6c31e92fd022f 100644
+index da4a1d52..76c21fdb 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/internal.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/internal.ts
 @@ -18,6 +18,7 @@ function defineInternalStream() {
@@ -1915,7 +1991,7 @@ index da4a1d523269d92dd233f700a20966494241dad3..76c21fdb8e2613e1092725f370a6c31e
              this.#writeEnd.drop({ allowPendingEvent: true });
          }
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/operations.ts b/packages/jco-cm-runtime/src/intrinsics/stream/operations.ts
-index caeb6439b2df1e26a80a396ea654f1272e6e68e1..379584039e653a6efee73560c5ac41982a2e29d9 100644
+index caeb6439..37958403 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/operations.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/operations.ts
 @@ -92,7 +92,7 @@ export function streamNewFromLift(_context: StreamNewFromLiftContext, ctx: Strea
@@ -1928,7 +2004,7 @@ index caeb6439b2df1e26a80a396ea654f1272e6e68e1..379584039e653a6efee73560c5ac4198
      return stream.createUserStream();
  }
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/queue.ts b/packages/jco-cm-runtime/src/intrinsics/stream/queue.ts
-index 7adf6473a2933554a071427cb861bbd6da3bdf6d..88ded331215383cddaba57ddfc87f59939b6ae3a 100644
+index 7adf6473..88ded331 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/queue.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/queue.ts
 @@ -201,6 +201,31 @@ function definePendingValueQueue() {
@@ -1964,7 +2040,7 @@ index 7adf6473a2933554a071427cb861bbd6da3bdf6d..88ded331215383cddaba57ddfc87f599
              const cursor = this.#front();
              if (!cursor || !(cursor.data instanceof Uint8Array)) {
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/state.ts b/packages/jco-cm-runtime/src/intrinsics/stream/state.ts
-index c024f2295ea31be876981387725e346c86bec1b5..1f0d5f1652d3cc662cf69f84d6a9e6599b642b64 100644
+index c024f229..1f0d5f16 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/state.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/state.ts
 @@ -76,6 +76,15 @@ export function createStream(
@@ -2018,7 +2094,7 @@ index c024f2295ea31be876981387725e346c86bec1b5..1f0d5f1652d3cc662cf69f84d6a9e659
 +    streamEnd.drop({ allowPendingEvent: true });
 +}
 diff --git a/packages/jco-cm-runtime/src/intrinsics/stream/writable.ts b/packages/jco-cm-runtime/src/intrinsics/stream/writable.ts
-index aa03d3078fff072bd46cce361dec9d89afd25239..77c3930d2cabd7629ce6a7adc8c67ee214c4c2d7 100644
+index aa03d307..77c3930d 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/stream/writable.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/stream/writable.ts
 @@ -13,7 +13,7 @@ export function initializeStreamWritableEndClass(_context: StreamEndpointClassCo
@@ -2067,7 +2143,7 @@ index aa03d3078fff072bd46cce361dec9d89afd25239..77c3930d2cabd7629ce6a7adc8c67ee2
                      onCopyDoneFn(StreamEnd.CopyResult.COMPLETED);
                      return;
 diff --git a/packages/jco-cm-runtime/src/intrinsics/waitable.ts b/packages/jco-cm-runtime/src/intrinsics/waitable.ts
-index 8e6dd445d651104a4058dafaf3f04806dd794a73..4c399ef73e8e037255ad3ac851384e8286697e7a 100644
+index 8e6dd445..4c399ef7 100644
 --- a/packages/jco-cm-runtime/src/intrinsics/waitable.ts
 +++ b/packages/jco-cm-runtime/src/intrinsics/waitable.ts
 @@ -18,6 +18,7 @@ import type {
@@ -2109,7 +2185,7 @@ index 8e6dd445d651104a4058dafaf3f04806dd794a73..4c399ef73e8e037255ad3ac851384e82
  
          getPendingEvent() {
 diff --git a/packages/jco-cm-runtime/src/runtime.ts b/packages/jco-cm-runtime/src/runtime.ts
-index 43724855bf7bfced099c69c4deeea566cfb9f892..9e8ead5b4b7e9452ff3d11f82cfceedd2284abae 100644
+index 43724855..9e8ead5b 100644
 --- a/packages/jco-cm-runtime/src/runtime.ts
 +++ b/packages/jco-cm-runtime/src/runtime.ts
 @@ -517,7 +517,8 @@ export interface ManagedBufferOptions {
@@ -2238,7 +2314,7 @@ index 43724855bf7bfced099c69c4deeea566cfb9f892..9e8ead5b4b7e9452ff3d11f82cfceedd
       * Returns nothing unless that chunk is a `Uint8Array`, and one that holds `maxCount` bytes
 diff --git a/packages/jco-cm-runtime/test/component-wakeup.ts b/packages/jco-cm-runtime/test/component-wakeup.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a12fbbf7fd0aa4b5175f779436d8bc104beefc3
+index 00000000..9a12fbbf
 --- /dev/null
 +++ b/packages/jco-cm-runtime/test/component-wakeup.ts
 @@ -0,0 +1,205 @@
@@ -2448,7 +2524,7 @@ index 0000000000000000000000000000000000000000..9a12fbbf7fd0aa4b5175f779436d8bc1
 +    },
 +);
 diff --git a/packages/jco-cm-runtime/test/core-tables.ts b/packages/jco-cm-runtime/test/core-tables.ts
-index 7ed9ad12812d7ea6935c12ddf49828abe71778ae..b55f83996d9173095389c5dbc5a7668762ded4ec 100644
+index 7ed9ad12..b55f8399 100644
 --- a/packages/jco-cm-runtime/test/core-tables.ts
 +++ b/packages/jco-cm-runtime/test/core-tables.ts
 @@ -155,7 +155,7 @@ test.concurrent('managed structured buffers transfer resource ownership through
@@ -2472,7 +2548,7 @@ index 7ed9ad12812d7ea6935c12ddf49828abe71778ae..b55f83996d9173095389c5dbc5a76687
          'greater than max length',
      );
 diff --git a/packages/jco-cm-runtime/test/future-endpoints.ts b/packages/jco-cm-runtime/test/future-endpoints.ts
-index 2ca8e411f93d24c4bd196e60b157b20b59a302e0..f3993f1fd548823ed2031ad20716cfc7ff60f625 100644
+index 2ca8e411..f3993f1f 100644
 --- a/packages/jco-cm-runtime/test/future-endpoints.ts
 +++ b/packages/jco-cm-runtime/test/future-endpoints.ts
 @@ -205,3 +205,23 @@ test.concurrent.each([false, true])(
@@ -2500,7 +2576,7 @@ index 2ca8e411f93d24c4bd196e60b157b20b59a302e0..f3993f1fd548823ed2031ad20716cfc7
 +    expect(interval).not.toHaveBeenCalled();
 +});
 diff --git a/packages/jco-cm-runtime/test/lift.ts b/packages/jco-cm-runtime/test/lift.ts
-index b78bef1fe4fb065c5469fed259395ef7d5a58135..77e37be4ce9980e4c8fce8fc48a850dfea0cb89b 100644
+index b78bef1f..77e37be4 100644
 --- a/packages/jco-cm-runtime/test/lift.ts
 +++ b/packages/jco-cm-runtime/test/lift.ts
 @@ -446,7 +446,7 @@ test.concurrent('future lifts return the pending promise, reject unreadable ends
@@ -2514,7 +2590,7 @@ index b78bef1fe4fb065c5469fed259395ef7d5a58135..77e37be4ce9980e4c8fce8fc48a850df
  
 diff --git a/packages/jco-cm-runtime/test/release.ts b/packages/jco-cm-runtime/test/release.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d5f0bbc1450ec1b9f0c72782f54c46d6eb4976f6
+index 00000000..d5f0bbc1
 --- /dev/null
 +++ b/packages/jco-cm-runtime/test/release.ts
 @@ -0,0 +1,186 @@
@@ -2706,7 +2782,7 @@ index 0000000000000000000000000000000000000000..d5f0bbc1450ec1b9f0c72782f54c46d6
 +});
 diff --git a/packages/jco-cm-runtime/test/stream-bytes.ts b/packages/jco-cm-runtime/test/stream-bytes.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..55e0d7e2f69058087d4062678d205cdf1774b33c
+index 00000000..55e0d7e2
 --- /dev/null
 +++ b/packages/jco-cm-runtime/test/stream-bytes.ts
 @@ -0,0 +1,79 @@
@@ -2790,7 +2866,7 @@ index 0000000000000000000000000000000000000000..55e0d7e2f69058087d4062678d205cdf
 +    ).toThrow('must be an array');
 +});
 diff --git a/packages/jco-cm-runtime/test/stream.ts b/packages/jco-cm-runtime/test/stream.ts
-index 149b14f4a4ebd1f3412e89898d9144400b8c6923..343c0bdd7be5ef33d25b15e8cebd86e5c2936541 100644
+index 149b14f4..343c0bdd 100644
 --- a/packages/jco-cm-runtime/test/stream.ts
 +++ b/packages/jco-cm-runtime/test/stream.ts
 @@ -93,17 +93,13 @@ suite.concurrent('stream state', () => {
@@ -2812,3 +2888,206 @@ index 149b14f4a4ebd1f3412e89898d9144400b8c6923..343c0bdd7be5ef33d25b15e8cebd86e5
          expect(woken).toBe(false);
          await waiting;
          expect(s.read.hasPendingEvent()).toBe(true);
+diff --git a/packages/jco-transpile/test/fixtures/components/p3/cancelled-host-import.wat b/packages/jco-transpile/test/fixtures/components/p3/cancelled-host-import.wat
+new file mode 100644
+index 00000000..c6c9e764
+--- /dev/null
++++ b/packages/jco-transpile/test/fixtures/components/p3/cancelled-host-import.wat
+@@ -0,0 +1,92 @@
++;; Cancels a call of a host import, uses the memory of its result again, and keeps
++;; running while the host settles the call.
++;;
++;; The results of `word` and `owned` flatten to few enough core values that the
++;; subtask stores them. The others are stored by the import's own trampoline.
++(component
++  (import "host" (instance $host
++    (export "res" (type $res (sub resource)))
++    (type $failure' (enum "aborted" "other"))
++    (export "failure" (type $failure (eq $failure')))
++    (export "numbers" (func async (result (tuple u32 u32 u32 u32 u32))))
++    (export "fallible" (func async (result (result (tuple u32 u32 u32 u32 u32) (error $failure)))))
++    (export "text" (func async (result (tuple string u32 u32 u32))))
++    (export "handle" (func async (result (tuple (own $res) u32 u32 u32 u32))))
++    (export "word" (func async (result string)))
++    (export "owned" (func async (result (own $res))))
++    (export "get" (func (result (own $res))))
++    (export "wait" (func async))))
++  (alias export $host "res" (type $res))
++  (core module $memory
++    (memory (export "memory") 1)
++    (global $calls (mut i32) (i32.const 0))
++    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
++      (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
++      (i32.const 1024))
++    (func (export "calls") (result i32) (global.get $calls)))
++  (core instance $memory (instantiate $memory))
++  (alias core export $memory "memory" (core memory $mem))
++  (alias core export $memory "realloc" (core func $realloc))
++  (core func $numbers (canon lower (func $host "numbers") async (memory $mem)))
++  (core func $fallible (canon lower (func $host "fallible") async (memory $mem)))
++  (core func $text (canon lower (func $host "text") async (memory $mem) (realloc $realloc)))
++  (core func $handle (canon lower (func $host "handle") async (memory $mem)))
++  (core func $word (canon lower (func $host "word") async (memory $mem) (realloc $realloc)))
++  (core func $owned (canon lower (func $host "owned") async (memory $mem)))
++  (core func $get (canon lower (func $host "get")))
++  (core func $wait (canon lower (func $host "wait")))
++  (core func $drop-res (canon resource.drop $res))
++  (core func $cancel (canon subtask.cancel async))
++  (core func $drop (canon subtask.drop))
++  (core module $guest
++    (import "" "memory" (memory 1))
++    (import "" "calls" (func $calls (result i32)))
++    (import "" "numbers" (func $numbers (param i32) (result i32)))
++    (import "" "fallible" (func $fallible (param i32) (result i32)))
++    (import "" "text" (func $text (param i32) (result i32)))
++    (import "" "handle" (func $handle (param i32) (result i32)))
++    (import "" "word" (func $word (param i32) (result i32)))
++    (import "" "owned" (func $owned (param i32) (result i32)))
++    (import "" "get" (func $get (result i32)))
++    (import "" "wait" (func $wait))
++    (import "" "drop-res" (func $drop-res (param i32)))
++    (import "" "cancel" (func $cancel (param i32) (result i32)))
++    (import "" "drop" (func $drop (param i32)))
++    (type $call (func (param i32) (result i32)))
++    (table funcref (elem $numbers $fallible $text $handle $word $owned))
++
++    ;; Returns what the memory of the result holds in the end.
++    (func (export "run") (param $kind i32) (result i32)
++      (local $subtask i32)
++      (local.set $subtask (i32.shr_u
++        (call_indirect (type $call) (i32.const 64) (local.get $kind)) (i32.const 4)))
++      ;; CANCELLED_BEFORE_RETURNED
++      (if (i32.ne (call $cancel (local.get $subtask)) (i32.const 4)) (then unreachable))
++      (call $drop (local.get $subtask))
++      (i32.store (i32.const 64) (i32.const 7))
++      (call $wait)
++      (i32.load (i32.const 64)))
++    (func (export "reallocs") (result i32) (call $calls))
++    ;; The first free index of the handle table.
++    (func (export "free-handle") (result i32)
++      (local $handle i32)
++      (local.set $handle (call $get))
++      (call $drop-res (local.get $handle))
++      (local.get $handle)))
++  (core instance $guest (instantiate $guest (with "" (instance
++    (export "memory" (memory $mem))
++    (export "calls" (func $memory "calls"))
++    (export "numbers" (func $numbers))
++    (export "fallible" (func $fallible))
++    (export "text" (func $text))
++    (export "handle" (func $handle))
++    (export "word" (func $word))
++    (export "owned" (func $owned))
++    (export "get" (func $get))
++    (export "wait" (func $wait))
++    (export "drop-res" (func $drop-res))
++    (export "cancel" (func $cancel))
++    (export "drop" (func $drop))))))
++  (func (export "run") async (param "kind" u32) (result u32) (canon lift (core func $guest "run")))
++  (func (export "reallocs") (result u32) (canon lift (core func $guest "reallocs")))
++  (func (export "free-handle") (result u32) (canon lift (core func $guest "free-handle"))))
+diff --git a/packages/jco-transpile/test/p3/host-import-cancellation.ts b/packages/jco-transpile/test/p3/host-import-cancellation.ts
+index e2d89d6d..0c4d92af 100644
+--- a/packages/jco-transpile/test/p3/host-import-cancellation.ts
++++ b/packages/jco-transpile/test/p3/host-import-cancellation.ts
+@@ -1,11 +1,11 @@
+ import { join } from 'node:path';
+ 
+-import { suite, test, assert, vi } from 'vitest';
++import { suite, test, assert, vi, expect } from 'vitest';
+ 
+ import { WASIShim } from '@bytecodealliance/preview2-shim/instantiation';
+ 
+ import { setupAsyncTest, composeCallerCallee } from '../helpers.js';
+-import { LOCAL_TEST_COMPONENTS_DIR } from '../common.js';
++import { LOCAL_TEST_COMPONENTS_DIR, P3_COMPONENT_FIXTURES_DIR } from '../common.js';
+ import {
+     collectUnhandledRejections,
+     disposablePending,
+@@ -252,3 +252,86 @@ suite('host import cancellation notification', () => {
+         }
+     });
+ });
++
++// The guest cancels a call and uses the memory of its result again. It is still running when
++// the host settles the call, so whatever Jco does with the late answer would reach it.
++suite('host import settled after its cancellation', () => {
++    class Res {}
++
++    /** Late answers by import, in the order of the guest's `kind` */
++    const ANSWERS = {
++        numbers: [1111, 2, 3, 4, 5],
++        fallible: { tag: 'ok', val: [1111, 2, 3, 4, 5] },
++        text: ['late', 2, 3, 4],
++        handle: [new Res(), 2, 3, 4, 5],
++        // (few enough core values for the subtask to store them, unlike those above)
++        word: 'late',
++        owned: new Res(),
++    };
++    const IMPORTS = Object.keys(ANSWERS) as Array<keyof typeof ANSWERS>;
++
++    /** Instantiate the guest; `settle` runs while it waits, after it cancelled its call */
++    async function setupLateHostImport(settle: (call: PromiseWithResolvers<unknown>) => void) {
++        let call: PromiseWithResolvers<unknown> | undefined;
++        const pending = () => (call = Promise.withResolvers<unknown>()).promise;
++        return setupAsyncTest({
++            asyncMode: 'jspi',
++            component: {
++                name: 'cancelled-host-import',
++                path: join(P3_COMPONENT_FIXTURES_DIR, 'cancelled-host-import.wat'),
++                imports: {
++                    host: {
++                        Res,
++                        ...Object.fromEntries(IMPORTS.map((name) => [name, pending])),
++                        get: () => new Res(),
++                        wait: async () => {
++                            settle(call!);
++                            await new Promise((resolve) => setTimeout(resolve, 20));
++                        },
++                    },
++                },
++            },
++        });
++    }
++
++    test.concurrent.each(IMPORTS)('a late result of %s changes nothing in the guest', async (name) => {
++        const { instance, cleanup } = await setupLateHostImport((call) => call.resolve(ANSWERS[name]));
++        try {
++            const freeHandle = instance.freeHandle();
++            for (let i = 0; i < 3; i++) {
++                assert.strictEqual(await instance.run(IMPORTS.indexOf(name)), 7, "the memory is the guest's");
++            }
++            assert.strictEqual(instance.reallocs(), 0, 'nothing is allocated for the result');
++            assert.strictEqual(instance.freeHandle(), freeHandle, 'the guest gets no handles');
++        } finally {
++            await cleanup();
++        }
++    });
++
++    test.concurrent.each(IMPORTS)('a late trap in %s still fails the guest', async (name) => {
++        const { instance, cleanup } = await setupLateHostImport((call) =>
++            call.reject(new WebAssembly.RuntimeError('unreachable')),
++        );
++        try {
++            await expect(instance.run(IMPORTS.indexOf(name))).rejects.toThrow(WebAssembly.RuntimeError);
++        } finally {
++            await cleanup();
++        }
++    });
++
++    test.concurrent.each(IMPORTS)('a late rejection of %s is ignored', async (name) => {
++        const { instance, cleanup } = await setupLateHostImport((call) =>
++            call.reject(new DOMException('guest cancelled the call', 'AbortError')),
++        );
++        try {
++            const unhandled = await collectUnhandledRejections(async () => {
++                for (let i = 0; i < 3; i++) {
++                    assert.strictEqual(await instance.run(IMPORTS.indexOf(name)), 7);
++                }
++            });
++            assert.deepEqual(unhandled, []);
++        } finally {
++            await cleanup();
++        }
++    });
++});
